@@ -1,0 +1,109 @@
+<!-- index.html -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Web Worker Demo — Primes (Blob fallback)</title>
+  <style>
+    body { font-family: system-ui, Arial; padding: 20px; }
+    #result { margin-top: 12px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Web Worker Demo — Prime Numbers</h1>
+  <label>
+    Find primes up to:
+    <input id="limitInput" type="number" value="200000" min="1000" step="1000" />
+  </label>
+  <button id="startBtn">Start Heavy Task</button>
+  <div id="status">Status: Idle</div>
+  <div id="result"></div>
+
+  <script>
+  // Worker source as a string (so we can make a Blob URL)
+  const workerSrc = `
+    self.onmessage = function(e) {
+      const { limit } = e.data;
+      function isPrime(n) {
+        if (n <= 3) return n > 1;
+        if (n % 2 === 0) return false;
+        const r = Math.sqrt(n) | 0;
+        for (let i = 3; i <= r; i += 2) {
+          if (n % i === 0) return false;
+        }
+        return true;
+      }
+
+      // Send incremental progress every N numbers to avoid blocking message queue
+      const primes = [];
+      const reportEvery = Math.max(10000, Math.floor(limit / 10));
+      for (let i = 2; i <= limit; i++) {
+        if (isPrime(i)) primes.push(i);
+        if (i % reportEvery === 0) {
+          // send a short status message
+          self.postMessage({ type: 'progress', checkedUpTo: i, found: primes.length });
+        }
+      }
+      // final result (we'll only send count + last few to avoid huge transfer)
+      const last = primes.slice(-20);
+      self.postMessage({ type: 'done', count: primes.length, last });
+      // optionally close the worker
+      self.close();
+    };
+  `;
+
+  // Create a blob worker so it works without server
+  function createWorkerFromString(src) {
+    const blob = new Blob([src], { type: 'application/javascript' });
+    const url = URL.createObjectURL(blob);
+    const worker = new Worker(url);
+    // release url when worker terminates
+    worker.addEventListener('error', () => URL.revokeObjectURL(url));
+    worker.addEventListener('exit', () => URL.revokeObjectURL(url));
+    return worker;
+  }
+
+  let worker = null;
+
+  document.getElementById('startBtn').addEventListener('click', () => {
+    const limit = Number(document.getElementById('limitInput').value) || 100000;
+    if (worker) {
+      worker.terminate();
+      worker = null;
+    }
+
+    document.getElementById('status').innerText = 'Status: Starting worker...';
+    document.getElementById('result').innerText = '';
+
+    worker = createWorkerFromString(workerSrc);
+
+    worker.onmessage = (evt) => {
+      const data = evt.data;
+      if (data.type === 'progress') {
+        document.getElementById('status').innerText =
+          'Status: Checked up to ' + data.checkedUpTo + ' — found ' + data.found + ' primes';
+      } else if (data.type === 'done') {
+        document.getElementById('status').innerText = 'Status: Completed!';
+        document.getElementById('result').innerText =
+          'Found ' + data.count + ' primes.\nLast primes: ' + data.last.join(', ');
+        // revoke worker and cleanup
+        worker.terminate();
+        worker = null;
+      } else {
+        console.log('unknown message', data);
+      }
+    };
+
+    worker.onerror = (err) => {
+      document.getElementById('status').innerText = 'Status: Worker error — see console';
+      console.error('Worker error', err);
+      worker.terminate();
+      worker = null;
+    };
+
+    // send initial message
+    worker.postMessage({ limit });
+  });
+  </script>
+</body>
+</html>
